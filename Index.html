@@ -1,0 +1,468 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>NEON RUSH HD</title>
+<style>
+*{box-sizing:border-box}
+body{
+ margin:0;background:#050616;color:white;
+ font-family:Arial,sans-serif;text-align:center;
+ overflow:hidden;touch-action:manipulation;
+}
+header{
+ height:55px;display:flex;align-items:center;
+ justify-content:space-around;
+ background:#0c1029;border-bottom:1px solid #273e80;
+}
+.logo{color:#00eaff;font-weight:900;font-size:21px;
+ text-shadow:0 0 15px cyan}
+.stats{display:flex;gap:13px;font-size:13px}
+#stage{
+ width:min(100vw,900px);
+ aspect-ratio:16/9;
+ margin:auto;position:relative;
+ border:1px solid #00dfff;
+ box-shadow:0 0 25px #006bff;
+ overflow:hidden;
+}
+canvas{width:100%;height:100%;display:block}
+#overlay{
+ position:absolute;inset:0;
+ display:flex;align-items:center;justify-content:center;
+ flex-direction:column;
+ background:#050616d9;padding:15px;
+}
+#overlay h1{
+ font-size:clamp(28px,7vw,55px);
+ color:#00eaff;text-shadow:0 0 25px cyan;
+ margin:5px;
+}
+#overlay p{color:#d3dcff;line-height:1.6}
+button{
+ border:1px solid #00eaff;
+ background:linear-gradient(135deg,#102b66,#10112f);
+ color:white;border-radius:13px;
+ padding:13px 18px;font-weight:bold;
+ font-size:15px;box-shadow:0 0 12px #006bff;
+}
+#start{background:linear-gradient(90deg,#007fff,#9b20ff);
+ padding:15px 35px;font-size:18px}
+#controls{
+ display:flex;justify-content:center;
+ align-items:center;gap:12px;
+ padding:12px 5px;
+}
+.control{width:90px;height:60px;font-size:15px}
+#jump{background:linear-gradient(135deg,#007eae,#1839a5)}
+#phase{background:linear-gradient(135deg,#7730a8,#172d79)}
+#dash{background:linear-gradient(135deg,#a94d00,#7d174c)}
+#hint{color:#9baad5;font-size:12px;margin:0}
+@media(max-width:400px){
+ .control{width:85px;padding:10px 5px}
+ .stats{gap:7px;font-size:11px}
+}
+</style>
+</head>
+<body>
+
+<header>
+ <div class="logo">⚡ NEON RUSH</div>
+ <div class="stats">
+  <span>⭐ <b id="score">0</b></span>
+  <span>💎 <b id="gems">0</b></span>
+  <span>❤️ <b id="lives">3</b></span>
+ </div>
+</header>
+
+<div id="stage">
+ <canvas id="game"></canvas>
+ <div id="overlay">
+  <h1>NEON RUSH</h1>
+  <h3>THE LOST DIMENSION</h3>
+  <p>दौड़ो • कूदो • दुनिया बदलो • डायमंड इकट्ठा करो</p>
+  <p>🟦 BLUE WORLD &nbsp; 🟪 PURPLE WORLD</p>
+  <button id="start" onclick="startGame()">▶ PLAY NOW</button>
+ </div>
+</div>
+
+<div id="controls">
+ <button class="control" id="jump">⬆ JUMP</button>
+ <button class="control" id="phase">🔮 PHASE</button>
+ <button class="control" id="dash">⚡ DASH</button>
+</div>
+<p id="hint">JUMP = बाधा पार करें | PHASE = दुनिया बदलें | DASH = तेज दौड़ें</p>
+
+<script>
+const canvas=document.getElementById("game");
+const ctx=canvas.getContext("2d");
+const W=900,H=506,GROUND=420;
+
+let dpr=1;
+function resize(){
+ dpr=Math.min(devicePixelRatio||1,2);
+ canvas.width=W*dpr;
+ canvas.height=H*dpr;
+ ctx.setTransform(dpr,0,0,dpr,0,0);
+}
+resize();
+addEventListener("resize",resize);
+
+let player,obstacles,diamonds,particles;
+let world,score,gems,lives,phase;
+let running=false,raf=0,last=0;
+let nextSpawn=900,speed=6;
+let dashTime=0,dashCool=0;
+let audio=null;
+
+function sound(freq,duration=.09){
+ try{
+  if(!audio)audio=new (window.AudioContext||window.webkitAudioContext)();
+  if(audio.state==="suspended")audio.resume();
+  let o=audio.createOscillator();
+  let g=audio.createGain();
+  o.type="sine";o.frequency.value=freq;
+  g.gain.setValueAtTime(.07,audio.currentTime);
+  g.gain.exponentialRampToValueAtTime(.001,audio.currentTime+duration);
+  o.connect(g);g.connect(audio.destination);
+  o.start();o.stop(audio.currentTime+duration);
+ }catch(e){}
+}
+
+function startGame(){
+ cancelAnimationFrame(raf);
+ player={x:165,y:GROUND-55,w:39,h:55,vy:0,grounded:true,inv:0};
+ obstacles=[];diamonds=[];particles=[];
+ world=0;score=0;gems=0;lives=3;phase=0;
+ speed=6;nextSpawn=900;dashTime=0;dashCool=0;
+ running=true;
+ document.getElementById("overlay").style.display="none";
+ last=performance.now();
+ updateHUD();
+ raf=requestAnimationFrame(loop);
+}
+
+function spawn(){
+ let x=nextSpawn;
+ let type=Math.random()<.72?"spike":"block";
+ obstacles.push({
+  x:x,y:type==="spike"?GROUND-35:GROUND-65,
+  w:type==="spike"?38:42,
+  h:type==="spike"?35:65,
+  type:type,phase:Math.random()<.5?0:1,dead:false
+ });
+ if(Math.random()<.9){
+  let count=3+Math.floor(Math.random()*3);
+  for(let i=0;i<count;i++){
+   diamonds.push({
+    x:x+105+i*37,
+    y:GROUND-125-(i%2)*35,
+    dead:false
+   });
+  }
+ }
+ nextSpawn+=440+Math.random()*330;
+}
+
+function jump(){
+ if(!running)return;
+ if(player.grounded){
+  player.vy=-16;
+  player.grounded=false;
+  sound(420);
+ }
+}
+
+function changePhase(){
+ if(!running)return;
+ phase=1-phase;
+ sound(phase===0?520:760);
+ for(let i=0;i<8;i++){
+  particles.push({
+   x:player.x+20,y:player.y+25,
+   vx:(Math.random()-.5)*9,
+   vy:(Math.random()-.5)*9,
+   life:25,color:phase===0?"#00eeff":"#df50ff"
+  });
+ }
+}
+
+function dash(){
+ if(!running||dashCool>0)return;
+ dashTime=55;dashCool=170;
+ sound(900,.15);
+}
+
+function rectHit(a,b){
+ return a.x<b.x+b.w&&a.x+a.w>b.x&&
+ a.y<b.y+b.h&&a.y+a.h>b.y;
+}
+
+function update(){
+ if(!running)return;
+
+ let boost=dashTime>0?1.9:1;
+ let velocity=speed*boost;
+ world+=velocity;
+ score+=Math.floor(velocity*.15);
+
+ if(dashTime>0)dashTime--;
+ if(dashCool>0)dashCool--;
+ if(player.inv>0)player.inv--;
+
+ speed=Math.min(11,6+world/18000);
+
+ while(nextSpawn<world+1400)spawn();
+
+ // Player physics
+ player.vy+=.75;
+ player.y+=player.vy;
+ if(player.y+player.h>=GROUND){
+  player.y=GROUND-player.h;
+  player.vy=0;
+  player.grounded=true;
+ }
+
+ // Obstacles
+ obstacles.forEach(o=>{
+  if(o.dead)return;
+  let screenX=o.x-world;
+  let active=o.phase===phase;
+  if(active&&screenX<player.x+player.w&&screenX+o.w>player.x&&
+    player.y+player.h>o.y&&player.y<o.y+o.h&&player.inv===0){
+    lives--;
+    player.inv=85;
+    player.vy=-10;
+    sound(120,.25);
+    if(lives<=0)gameOver();
+  }
+  if(screenX<-100)o.dead=true;
+ });
+
+ // Diamonds
+ diamonds.forEach(d=>{
+  if(d.dead)return;
+  let sx=d.x-world;
+  if(Math.abs(sx-(player.x+player.w/2))<30&&
+     Math.abs(d.y-(player.y+player.h/2))<35){
+    d.dead=true;gems++;score+=50;
+    sound(850);
+    for(let i=0;i<7;i++){
+     particles.push({
+      x:sx,y:d.y,vx:(Math.random()-.5)*7,
+      vy:(Math.random()-.5)*7,life:25,color:"#ffe65a"
+     });
+    }
+  }
+  if(sx<-50)d.dead=true;
+ });
+
+ obstacles=obstacles.filter(o=>!o.dead);
+ diamonds=diamonds.filter(d=>!d.dead);
+
+ // Particles
+ particles.forEach(p=>{
+  p.x+=p.vx;p.y+=p.vy;p.life--;
+ });
+ particles=particles.filter(p=>p.life>0);
+
+ updateHUD();
+}
+
+function updateHUD(){
+ document.getElementById("score").textContent=score;
+ document.getElementById("gems").textContent=gems;
+ document.getElementById("lives").textContent=lives;
+}
+
+function glow(color,blur){
+ ctx.shadowColor=color;ctx.shadowBlur=blur;
+}
+
+function drawBackground(){
+ let g=ctx.createLinearGradient(0,0,0,H);
+ g.addColorStop(0,phase===0?"#101c49":"#351044");
+ g.addColorStop(1,"#09091c");
+ ctx.fillStyle=g;ctx.fillRect(0,0,W,H);
+
+ // Stars
+ for(let i=0;i<90;i++){
+  let x=(i*137-world*.12%900+900)%900;
+  let y=(i*73)%350;
+  ctx.fillStyle="rgba(255,255,255,.6)";
+  ctx.fillRect(x,y,2,2);
+ }
+
+ // Futuristic city
+ for(let i=0;i<18;i++){
+  let bw=35+(i*17)%50;
+  let x=(i*100-world*.3%1000+1000)%1000-50;
+  let bh=65+(i*43)%150;
+  ctx.fillStyle=phase===0?"#102a53":"#351a52";
+  ctx.fillRect(x,GROUND-bh,bw,bh);
+  ctx.fillStyle=phase===0?"#00bfe9":"#f14cff";
+  for(let y=GROUND-bh+12;y<GROUND-10;y+=23){
+   ctx.fillRect(x+8,y,5,7);
+   ctx.fillRect(x+22,y,5,7);
+  }
+ }
+
+ // Floor
+ ctx.fillStyle="#10182e";
+ ctx.fillRect(0,GROUND,W,H-GROUND);
+ ctx.fillStyle=phase===0?"#00eaff":"#e84bff";
+ glow(ctx.fillStyle,15);
+ ctx.fillRect(0,GROUND,W,3);
+ ctx.shadowBlur=0;
+
+ for(let i=0;i<15;i++){
+  let x=(i*90-world*.8%90+90)%900;
+  ctx.fillStyle=phase===0?"#173d5a":"#482054";
+  ctx.fillRect(x,GROUND+25,45,3);
+ }
+}
+
+function drawPlayer(){
+ ctx.save();
+ let p=player;
+ if(p.inv>0&&Math.floor(p.inv/5)%2===0){
+  ctx.globalAlpha=.35;
+ }
+ ctx.translate(p.x,p.y);
+ let color=phase===0?"#00efff":"#f45aff";
+
+ // Energy trail
+ glow(color,22);
+ ctx.fillStyle=color;
+ ctx.fillRect(-12,23,17,10);
+ ctx.shadowBlur=0;
+
+ // Body
+ let grad=ctx.createLinearGradient(0,0,40,50);
+ grad.addColorStop(0,"#ffffff");
+ grad.addColorStop(.35,color);
+ grad.addColorStop(1,phase===0?"#0752aa":"#8b1bba");
+ ctx.fillStyle=grad;
+ glow(color,18);
+ ctx.beginPath();
+ ctx.roundRect(3,5,34,43,10);
+ ctx.fill();
+ ctx.shadowBlur=0;
+
+ // Eyes
+ ctx.fillStyle="#071025";
+ ctx.fillRect(26,16,5,5);
+ ctx.fillRect(16,16,5,5);
+
+ // Legs
+ ctx.fillStyle="#ffffff";
+ ctx.fillRect(7,44,10,10);
+ ctx.fillRect(25,44,10,10);
+ ctx.restore();
+}
+
+function draw(){
+ drawBackground();
+
+ // Diamonds
+ diamonds.forEach(d=>{
+  let x=d.x-world;
+  if(x<-30||x>W+30)return;
+  ctx.save();ctx.translate(x,d.y);ctx.rotate(Math.PI/4);
+  ctx.fillStyle="#ffe65a";glow("#ffcb25",18);
+  ctx.fillRect(-9,-9,18,18);
+  ctx.restore();
+ });
+
+ // Obstacles
+ obstacles.forEach(o=>{
+  let x=o.x-world;
+  if(x<-80||x>W+80)return;
+  if(o.phase!==phase){
+   ctx.globalAlpha=.23;
+  }
+  let color=o.phase===0?"#00eaff":"#ff48e8";
+  ctx.fillStyle=color;glow(color,20);
+  if(o.type==="spike"){
+   ctx.beginPath();
+   ctx.moveTo(x,GROUND);
+   ctx.lineTo(x+o.w/2,GROUND-o.h);
+   ctx.lineTo(x+o.w,GROUND);
+   ctx.closePath();ctx.fill();
+  }else{
+   ctx.beginPath();
+   ctx.roundRect(x,o.y,o.w,o.h,7);ctx.fill();
+  }
+  ctx.shadowBlur=0;ctx.globalAlpha=1;
+ });
+
+ // Player
+ drawPlayer();
+
+ particles.forEach(p=>{
+  ctx.globalAlpha=Math.max(0,p.life/25);
+  ctx.fillStyle=p.color;
+  ctx.fillRect(p.x-world,p.y,5,5);
+ });
+ ctx.globalAlpha=1;
+
+ // Phase indicator
+ ctx.fillStyle="white";
+ ctx.font="bold 17px Arial";
+ ctx.fillText(phase===0?"BLUE DIMENSION":"PURPLE DIMENSION",25,35);
+
+ if(dashCool>0){
+  ctx.fillStyle="#ffe65a";
+  ctx.font="13px Arial";
+  ctx.fillText("DASH: "+Math.ceil(dashCool/60)+"s",750,35);
+ }
+}
+
+function gameOver(){
+ running=false;
+ cancelAnimationFrame(raf);
+ let best=Math.max(score,Number(localStorage.getItem("neonBest")||0));
+ localStorage.setItem("neonBest",best);
+ document.getElementById("overlay").innerHTML=`
+  <h1>GAME OVER</h1>
+  <h2>⭐ SCORE: ${score}</h2>
+  <h3>💎 DIAMONDS: ${gems}</h3>
+  <p>🏆 BEST SCORE: ${best}</p>
+  <button id="start" onclick="startGame()">↻ PLAY AGAIN</button>`;
+ document.getElementById("overlay").style.display="flex";
+}
+
+function loop(t){
+ if(!running)return;
+ let dt=Math.min((t-last)/16.67,2);
+ last=t;
+ for(let i=0;i<Math.ceil(dt);i++)update();
+ draw();
+ if(running)raf=requestAnimationFrame(loop);
+}
+
+// Keyboard controls
+addEventListener("keydown",e=>{
+ if(e.code==="Space"||e.code==="ArrowUp"){e.preventDefault();jump()}
+ if(e.key.toLowerCase()==="e")changePhase();
+ if(e.key.toLowerCase()==="d")dash();
+});
+
+// Mobile controls
+document.getElementById("jump").addEventListener("pointerdown",e=>{
+ e.preventDefault();jump();
+});
+document.getElementById("phase").addEventListener("pointerdown",e=>{
+ e.preventDefault();changePhase();
+});
+document.getElementById("dash").addEventListener("pointerdown",e=>{
+ e.preventDefault();dash();
+});
+
+// Initial screen
+draw();
+</script>
+</body>
+</html>
